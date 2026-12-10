@@ -41,6 +41,8 @@ const USER_ERRORS: Record<string, { code: string; message: string }> = {
   InvalidParameterException: { code: "VALIDATION", message: "Cognito didn't accept those details." },
   UnsupportedUserStateException: { code: "ALREADY_ACTIVE", message: "This helper has already set their password, so there's no invite to resend." },
   UserNotFoundException: { code: "NO_LOGIN", message: "This helper has no login in Cognito." },
+  // The pool already has a login with this email (e.g. made while testing against the same pool)
+  UsernameExistsException: { code: "USER_EXISTS", message: "This user already exists. Use a different email, or remove the existing login first." },
 };
 
 async function call<T>(send: () => Promise<T>): Promise<T> {
