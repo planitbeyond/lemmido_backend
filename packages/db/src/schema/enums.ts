@@ -50,6 +50,7 @@ export const alertKind = pgEnum("alert_kind", [
   "running_over",
   "break_due",
   "next_at_risk",
+  "job_not_started",
 ]);
 
 export const alertResolution = pgEnum("alert_resolution", [
@@ -57,6 +58,7 @@ export const alertResolution = pgEnum("alert_resolution", [
   "cancelled",
   "job_finished",
   "dismissed",
+  "job_started",
 ]);
 
 // What a service rate is charged per (service_rates.kind)

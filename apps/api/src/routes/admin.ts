@@ -7,6 +7,7 @@ import { ON_SITE_KIND } from "@lemmido/shared";
 import { checkHelperAvailability, findAvailableHelpers, lockActiveHelper } from "../helper-availability.ts";
 import { signedInUserId, userIsAdmin } from "../auth.ts";
 import { jobProgress } from "../job-stages.ts";
+import { resolveMissedJobAlert } from "../missed-job-alerts.ts";
 import { adminHelperRoutes } from "./admin-helpers.ts";
 import { approveSchema, cancelSchema, changeHelperSchema, denySchema } from "./admin.schemas.ts";
 
@@ -145,6 +146,8 @@ adminRoutes.get("/dashboard", async (c) => {
       distanceKm: bookings.distanceKm,
       approvalStatus: bookings.approvalStatus,
       jobStatus: bookings.jobStatus,
+      endsAt: bookings.endsAt,
+      completedAt: bookings.completedAt,
       overrunStatus: bookings.overrunStatus,
       quoteAmount: bookings.quoteAmount,
       currency: bookings.currency,
@@ -164,6 +167,7 @@ adminRoutes.get("/dashboard", async (c) => {
     .from(adminAlerts)
     .where(isNull(adminAlerts.resolvedAt));
 
+  const now = Date.now();
   const summary = (row: (typeof rows)[number]) => ({
     bookingId: row.bookingId,
     serviceType: row.serviceType,
@@ -172,6 +176,8 @@ adminRoutes.get("/dashboard", async (c) => {
     distanceKm: row.distanceKm,
     approvalStatus: row.approvalStatus,
     jobStatus: row.jobStatus,
+    needsReview: row.approvalStatus === "confirmed" && row.jobStatus === "scheduled" && row.endsAt.getTime() <= now,
+    completedAt: row.completedAt,
     overrunStatus: row.overrunStatus,
     quoteAmount: row.quoteAmount,
     currency: row.currency,
@@ -189,13 +195,13 @@ adminRoutes.get("/dashboard", async (c) => {
       .filter((row) => ["awaiting_payment", "quoted", "accepted"].includes(row.approvalStatus))
       .map(summary),
     cancelled: rows.filter((row) => row.approvalStatus === "cancelled").map(summary),
+    closed_history: rows.filter((row) => ["denied", "declined", "expired"].includes(row.approvalStatus)).map(summary),
     extra_bills: rows.filter((row) => row.overrunStatus === "due").map(summary),
     open_alert_count: Number(alerts?.open ?? 0),
   });
 });
 
-// GET /admin/alerts → the header bell's open alerts. next_at_risk is pinned first
-// (it's the most urgent), then everything newest first.
+// GET /admin/alerts → open alerts, with next appointments at risk and missed starts first.
 adminRoutes.get("/alerts", async (c) => {
   const rows = await db
     .select({
@@ -221,7 +227,7 @@ adminRoutes.get("/alerts", async (c) => {
     .leftJoin(nextBooking, eq(nextBooking.bookingId, adminAlerts.nextBookingId))
     .where(isNull(adminAlerts.resolvedAt))
     .orderBy(
-      sql`case when ${adminAlerts.kind} = 'next_at_risk' then 0 else 1 end`,
+      sql`case ${adminAlerts.kind} when 'next_at_risk' then 0 when 'job_not_started' then 1 else 2 end`,
       desc(adminAlerts.createdAt),
     );
 
@@ -267,6 +273,7 @@ adminRoutes.get("/bookings/:id", async (c) => {
       description: bookings.description,
       pickup: bookings.pickup,
       destination: bookings.destination,
+      distanceKm: bookings.distanceKm,
       dateTime: bookings.dateTime,
       jobStartsAt: bookings.jobStartsAt,
       endsAt: bookings.endsAt,
@@ -319,12 +326,14 @@ adminRoutes.get("/bookings/:id", async (c) => {
       description: row.description,
       pickup: row.pickup,
       destination: row.destination,
+      distanceKm: row.distanceKm,
       dateTime: row.dateTime,
       jobStartsAt: row.jobStartsAt,
       endsAt: row.endsAt,
       serviceHrs: row.serviceHrs,
       effortHrs: row.effortHrs,
       jobStatus: row.jobStatus,
+      jobStage: row.jobStage,
       // The helper's steps for this service, each with when it was marked
       ...(await jobProgress(row.bookingId, row, row.jobStage)),
       expectedEndAt: row.expectedEndAt,
@@ -593,16 +602,18 @@ adminRoutes.post("/bookings/:id/cancel", async (c) => {
     }
     if (booking.jobStatus === "completed") return JOB_COMPLETED;
 
+    const cancelledAt = new Date();
     await tx
       .update(bookings)
       .set({
         approvalStatus: "cancelled",
-        cancelledAt: new Date(),
+        cancelledAt,
         cancelledBy: adminId,
         cancellationReason,
         helperId: null,
       })
       .where(eq(bookings.bookingId, bookingId));
+    await resolveMissedJobAlert(tx, bookingId, "cancelled", cancelledAt, adminId);
 
     return { cancelled: true };
   });
@@ -717,21 +728,23 @@ adminRoutes.post("/alerts/:id/cancel-appointment", async (c) => {
     if (booking.jobStatus === "completed") return JOB_COMPLETED;
     if (booking.helperId !== alertedHelperId) return STALE_ALERT;
 
+    const cancelledAt = new Date();
     await tx
       .update(bookings)
       .set({
         approvalStatus: "cancelled",
-        cancelledAt: new Date(),
+        cancelledAt,
         cancelledBy: adminId,
         cancellationReason,
         helperId: null,
       })
       .where(eq(bookings.bookingId, nextBookingId));
+    await resolveMissedJobAlert(tx, nextBookingId, "cancelled", cancelledAt, adminId);
 
     await tx
       .update(adminAlerts)
       .set({
-        resolvedAt: new Date(),
+        resolvedAt: cancelledAt,
         resolvedBy: adminId,
         resolution: "cancelled",
       })

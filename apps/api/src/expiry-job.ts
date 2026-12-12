@@ -1,5 +1,6 @@
 import { and, eq, inArray, isNotNull, lte } from "drizzle-orm";
 import { bookings, db } from "@lemmido/db";
+import { createMissedJobAlerts } from "./missed-job-alerts.ts";
 
 // The two booking deadlines (datamodel.md, "The 48-hour payment window")
 
@@ -52,16 +53,18 @@ export async function applyBookingDeadlines(now = new Date(), executor: Executor
   };
 }
 
-// Checks the deadlines now, then every minute while the API is running
+// Checks booking deadlines and missed starts every minute while the API is running.
 export function startBookingDeadlineJob() {
   const run = async () => {
     try {
       const { expired, released } = await applyBookingDeadlines();
       if (expired.length > 0) console.log(`expired unpaid bookings: ${expired.join(", ")}`);
       if (released.length > 0) console.log(`released held helpers: ${released.join(", ")}`);
+      const missed = await createMissedJobAlerts();
+      if (missed.length > 0) console.log(`raised missed job alerts: ${missed.map((row) => row.bookingId).join(", ")}`);
     } catch (error) {
       // Try again on the next check rather than taking the API down
-      console.error("booking deadline check failed:", error);
+      console.error("booking maintenance check failed:", error);
     }
   };
   void run();

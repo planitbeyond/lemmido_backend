@@ -4,6 +4,7 @@ import { bookings, bookingsAreOpen, db, helperProfiles, jobEvents, services, use
 import { signedInUserId, userIsHelper } from "../auth.ts";
 import { ageFrom } from "./admin-helpers.ts";
 import { stageLabel, stagesFor, type Stage } from "../job-stages.ts";
+import { resolveMissedJobAlert } from "../missed-job-alerts.ts";
 
 type Variables = { helperId: string };
 
@@ -193,6 +194,7 @@ async function markStep(helperId: string, bookingId: string, target: Stage | "fi
           updatedAt: at,
         })
         .where(eq(bookings.bookingId, bookingId));
+      if (booking.jobStatus === "scheduled") await resolveMissedJobAlert(tx, bookingId, "job_started", at, helperId);
     }
     return { ok: true };
   });
