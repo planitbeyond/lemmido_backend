@@ -5,6 +5,7 @@ import { signedInUserId, userIsHelper } from "../auth.ts";
 import { ageFrom } from "./admin-helpers.ts";
 import { stageLabel, stagesFor, type Stage } from "../job-stages.ts";
 import { resolveMissedJobAlert } from "../missed-job-alerts.ts";
+import { baseLocationOrNull } from "../google-routes.ts";
 
 type Variables = { helperId: string };
 
@@ -39,6 +40,7 @@ const jobColumns = {
   serviceType: services.serviceType,
   companionPurpose: bookings.companionPurpose,
   vehicleSource: bookings.vehicleSource,
+  roundTrip: bookings.roundTrip,
   airport: bookings.airport,
   airportDirection: bookings.airportDirection,
   description: bookings.description,
@@ -52,10 +54,16 @@ const jobColumns = {
   completedAt: bookings.completedAt,
   serviceHrs: bookings.serviceHrs,
   approvalStatus: bookings.approvalStatus,
+  approvalMode: bookings.approvalMode,
+  createdAt: bookings.createdAt,
   jobStatus: bookings.jobStatus,
   jobStage: bookings.jobStage,
   customerName: users.name,
   customerPhone: users.phoneNumber,
+  customerEmail: users.email,
+  // ISO country code (e.g. "IN"), for the customer card
+  customerCountry: users.country,
+  customerImage: users.image,
 };
 
 // My open bookings, optionally narrowed by `extra`
@@ -113,7 +121,8 @@ helperRoutes.get("/jobs", async (c) => {
   return c.json({ jobs: jobs.map(withStages) });
 });
 
-// GET /helper/jobs/:id → one of my jobs, with its steps and when each was marked
+// GET /helper/jobs/:id → one of my jobs, with its steps, when each was marked, and
+// the base's { lat, lng } (null if BASE_LAT / BASE_LNG aren't set)
 helperRoutes.get("/jobs/:id", async (c) => {
   const job = await findJob(c.get("helperId"), c.req.param("id"));
   if (!job) return c.json(helperError("JOB_NOT_FOUND", "Job not found"), 404);
@@ -135,7 +144,8 @@ async function findJob(helperId: string, bookingId: string) {
     .from(jobEvents)
     .where(eq(jobEvents.bookingId, bookingId))
     .orderBy(asc(jobEvents.at));
-  return { ...withStages(job), events };
+  // Where the job ends, for the helper's last "Start navigation" (null if not set)
+  return { ...withStages(job), events, base: baseLocationOrNull() };
 }
 
 // ---- Marking steps

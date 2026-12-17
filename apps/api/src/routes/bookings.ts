@@ -26,6 +26,7 @@ import {
 } from "@lemmido/shared";
 import { NOT_A_CUSTOMER, signedInUserId, trackingToken, userIsCustomer } from "../auth.ts";
 import { jobProgress, stageLabel } from "../job-stages.ts";
+import { refundState } from "../refund-state.ts";
 import { sendBookingEmail } from "../email.ts";
 import { exchangeRates } from "../exchange-rates.ts";
 import { fetchTripLegs, type LatLng } from "../google-routes.ts";
@@ -379,6 +380,7 @@ bookingRoutes.get("/mine/:bookingId", async (c) => {
         serviceType: services.serviceType,
         companionPurpose: bookings.companionPurpose,
         vehicleSource: bookings.vehicleSource,
+        roundTrip: bookings.roundTrip,
         airport: bookings.airport,
         airportDirection: bookings.airportDirection,
         linkedBookingId: bookings.linkedBookingId,
@@ -406,6 +408,7 @@ bookingRoutes.get("/mine/:bookingId", async (c) => {
         paymentStatus: bookings.paymentStatus,
         denialReason: bookings.denialReason,
         cancellationReason: bookings.cancellationReason,
+        cancelledAt: bookings.cancelledAt,
         createdAt: bookings.createdAt,
       },
       helperId: bookings.helperId,
@@ -430,7 +433,12 @@ bookingRoutes.get("/mine/:bookingId", async (c) => {
     helperId !== null && booking.jobStatus !== "completed" && !CLOSED_STATUSES.includes(booking.approvalStatus);
   return c.json({
     // stages: the helper's steps for this service, each with when it was marked
-    booking: { ...booking, ...(await jobProgress(booking.bookingId, booking, booking.jobStage)) },
+    // refund: "returned" | "due" | null, for the booking status (refund-state.ts)
+    booking: {
+      ...booking,
+      ...(await jobProgress(booking.bookingId, booking, booking.jobStage)),
+      refund: await refundState(booking.bookingId),
+    },
     helper: helperId ? { name: helperName, phoneNumber: helperPhone } : null,
     tracking: trackable ? { token: await trackingToken(userId, helperId, booking.bookingId) } : null,
   });
@@ -521,6 +529,7 @@ async function prepareBooking(fields: Record<string, unknown>, airportTransfer =
     pickup: pickup.trim(),
     destination: destination.trim(),
     distanceKm: trip.distanceKm.toFixed(2),
+    roundTrip: trip.roundTrip,
     dateTime: start,
     // The driver's waiting time or the companion's service time
     serviceHrs: (trip.onSiteMinutes / 60).toFixed(1),

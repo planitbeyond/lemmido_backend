@@ -7,6 +7,7 @@ import { ON_SITE_KIND } from "@lemmido/shared";
 import { checkHelperAvailability, findAvailableHelpers, lockActiveHelper } from "../helper-availability.ts";
 import { signedInUserId, userIsAdmin } from "../auth.ts";
 import { jobProgress } from "../job-stages.ts";
+import { refundState } from "../refund-state.ts";
 import { resolveMissedJobAlert } from "../missed-job-alerts.ts";
 import { adminHelperRoutes } from "./admin-helpers.ts";
 import { approveSchema, cancelSchema, changeHelperSchema, denySchema } from "./admin.schemas.ts";
@@ -267,6 +268,7 @@ adminRoutes.get("/bookings/:id", async (c) => {
       serviceType: services.serviceType,
       companionPurpose: bookings.companionPurpose,
       vehicleSource: bookings.vehicleSource,
+      roundTrip: bookings.roundTrip,
       airport: bookings.airport,
       airportDirection: bookings.airportDirection,
       linkedBookingId: bookings.linkedBookingId,
@@ -296,11 +298,14 @@ adminRoutes.get("/bookings/:id", async (c) => {
       paymentStatus: bookings.paymentStatus,
       denialReason: bookings.denialReason,
       cancellationReason: bookings.cancellationReason,
+      cancelledAt: bookings.cancelledAt,
       createdAt: bookings.createdAt,
       customerId: customer.id,
       customerName: customer.name,
       customerEmail: customer.email,
       customerPhone: customer.phoneNumber,
+      customerCountry: customer.country,
+      customerImage: customer.image,
       helperId: helper.id,
       helperName: helper.name,
       helperPhone: helper.phoneNumber,
@@ -320,6 +325,7 @@ adminRoutes.get("/bookings/:id", async (c) => {
       serviceType: row.serviceType,
       companionPurpose: row.companionPurpose,
       vehicleSource: row.vehicleSource,
+      roundTrip: row.roundTrip,
       airport: row.airport,
       airportDirection: row.airportDirection,
       linkedBookingId: row.linkedBookingId,
@@ -351,10 +357,20 @@ adminRoutes.get("/bookings/:id", async (c) => {
       paymentStatus: row.paymentStatus,
       denialReason: row.denialReason,
       cancellationReason: row.cancellationReason,
+      cancelledAt: row.cancelledAt,
+      // "returned" | "due" | null: money going back to the customer (refund-state.ts)
+      refund: await refundState(row.bookingId),
       createdAt: row.createdAt,
     },
     customer: row.customerId
-      ? { id: row.customerId, name: row.customerName, email: row.customerEmail, phoneNumber: row.customerPhone }
+      ? {
+          id: row.customerId,
+          name: row.customerName,
+          email: row.customerEmail,
+          phoneNumber: row.customerPhone,
+          country: row.customerCountry,
+          image: row.customerImage,
+        }
       : null,
     helper: row.helperId
       ? { id: row.helperId, name: row.helperName, phoneNumber: row.helperPhone }
