@@ -1,5 +1,6 @@
 import { and, eq, inArray, isNotNull, lte } from "drizzle-orm";
 import { bookings, db } from "@lemmido/db";
+import { retryDueRefunds } from "./cancellation.ts";
 import { createMissedJobAlerts } from "./missed-job-alerts.ts";
 
 // The two booking deadlines (datamodel.md, "The 48-hour payment window")
@@ -62,6 +63,9 @@ export function startBookingDeadlineJob() {
       if (released.length > 0) console.log(`released held helpers: ${released.join(", ")}`);
       const missed = await createMissedJobAlerts();
       if (missed.length > 0) console.log(`raised missed job alerts: ${missed.map((row) => row.bookingId).join(", ")}`);
+      // Refunds that failed earlier go through by themselves (cancellation.ts)
+      const refunded = await retryDueRefunds();
+      if (refunded.length > 0) console.log(`refunded payments on retry: ${refunded.join(", ")}`);
     } catch (error) {
       // Try again on the next check rather than taking the API down
       console.error("booking maintenance check failed:", error);

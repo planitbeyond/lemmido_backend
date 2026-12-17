@@ -97,6 +97,17 @@ export async function capturePayment({ id, amount, currency }: RazorpayPayment) 
   }
 }
 
+// Sends a captured payment's money back to the customer (all of it, or `amount`).
+// Fine if it was already refunded.
+export async function refundPayment(paymentId: string, amount: number, notes: Record<string, string> = {}) {
+  try {
+    await request("POST", `/payments/${encodeURIComponent(paymentId)}/refund`, { amount, speed: "normal", notes });
+  } catch (error) {
+    // Refunded by an earlier try whose answer we never got
+    if ((await fetchPayment(paymentId)).status !== "refunded") throw error;
+  }
+}
+
 function signatureMatches(message: string, secret: string | undefined, signature: string) {
   if (!secret) return false;
   const expected = Buffer.from(createHmac("sha256", secret).update(message).digest("hex"));

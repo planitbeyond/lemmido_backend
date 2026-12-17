@@ -8,7 +8,7 @@ import { checkHelperAvailability, findAvailableHelpers, lockActiveHelper } from 
 import { signedInUserId, userIsAdmin } from "../auth.ts";
 import { jobProgress } from "../job-stages.ts";
 import { refundState } from "../refund-state.ts";
-import { resolveMissedJobAlert } from "../missed-job-alerts.ts";
+import { cancelBooking, refundBooking } from "../cancellation.ts";
 import { adminHelperRoutes } from "./admin-helpers.ts";
 import { approveSchema, cancelSchema, changeHelperSchema, denySchema } from "./admin.schemas.ts";
 
@@ -596,8 +596,10 @@ adminRoutes.post("/bookings/:id/change-helper", async (c) => {
 });
 
 // POST /admin/bookings/:id/cancel  { cancellation_reason }
+// → { booking: {...}, refund: { status: "refunded" | "due" | "none", amount?, currency? } }
 // Admin cancels an open booking (e.g. the helper's previous job ran over) and
-// releases its helper. The customer sees the reason.
+// releases its helper. The customer sees the reason. A paid booking is refunded in
+// full: an admin's cancellation is never the customer's doing (cancellation.ts).
 adminRoutes.post("/bookings/:id/cancel", async (c) => {
   const bookingId = c.req.param("id");
   const adminId = c.get("adminId");
@@ -618,25 +620,45 @@ adminRoutes.post("/bookings/:id/cancel", async (c) => {
     }
     if (booking.jobStatus === "completed") return JOB_COMPLETED;
 
-    const cancelledAt = new Date();
-    await tx
-      .update(bookings)
-      .set({
-        approvalStatus: "cancelled",
-        cancelledAt,
-        cancelledBy: adminId,
-        cancellationReason,
-        helperId: null,
-      })
-      .where(eq(bookings.bookingId, bookingId));
-    await resolveMissedJobAlert(tx, bookingId, "cancelled", cancelledAt, adminId);
-
+    await cancelBooking(tx, { bookingId, by: adminId, reason: cancellationReason });
     return { cancelled: true };
   });
 
   if ("error" in result) return c.json(adminError(result.error, result.message), result.status);
-  return c.json({ booking: { bookingId, approvalStatus: "cancelled", cancellationReason } });
+  const refund = await refundBooking(bookingId, `Cancelled by Lemmido: ${cancellationReason}`);
+  return c.json({ booking: { bookingId, approvalStatus: "cancelled", cancellationReason }, refund: publicRefund(refund) });
 });
+
+// POST /admin/bookings/:id/refund  { reason? }
+// → { refund: { status: "refunded" | "due" | "none", amount?, currency?, error? } }
+// Refunds a closed booking's payment in full through Razorpay: one whose refund
+// failed before (refund due), a customer's cancellation inside the 48 hours that an
+// admin decides to refund anyway, or a payment that came in late. Safe to repeat.
+adminRoutes.post("/bookings/:id/refund", async (c) => {
+  const bookingId = c.req.param("id");
+  const body = (await c.req.json().catch(() => ({}))) as { reason?: unknown };
+  const reason = typeof body.reason === "string" && body.reason.trim() ? body.reason.trim().slice(0, 250) : "Refunded by Lemmido";
+
+  const [booking] = await db
+    .select({ approvalStatus: bookings.approvalStatus })
+    .from(bookings)
+    .where(eq(bookings.bookingId, bookingId))
+    .limit(1);
+  if (!booking) return c.json(adminError("BOOKING_NOT_FOUND", "Booking not found"), 404);
+  // An open booking is still going ahead: cancel it first, which refunds it
+  if ((bookingsAreOpen as readonly string[]).includes(booking.approvalStatus)) {
+    return c.json(adminError("INVALID_STATUS", "Only a cancelled, expired, denied or declined booking can be refunded"), 409);
+  }
+
+  const refund = await refundBooking(bookingId, reason);
+  if (refund.status === "none") return c.json(adminError("NOTHING_TO_REFUND", "No payment was taken for this booking"), 409);
+  return c.json({ refund: { ...publicRefund(refund), ...(refund.status === "due" ? { error: refund.error } : {}) } }, refund.status === "due" ? 502 : 200);
+});
+
+// A refund result without the internal error text
+function publicRefund(refund: Awaited<ReturnType<typeof refundBooking>>) {
+  return refund.status === "none" ? { status: "none" as const } : { status: refund.status, amount: refund.amount, currency: refund.currency };
+}
 
 // The open alert whose id is in the path, with its next appointment (next_at_risk only)
 async function loadNextAtRiskAlert(tx: Pick<typeof db, "select">, alertId: string) {
@@ -745,17 +767,7 @@ adminRoutes.post("/alerts/:id/cancel-appointment", async (c) => {
     if (booking.helperId !== alertedHelperId) return STALE_ALERT;
 
     const cancelledAt = new Date();
-    await tx
-      .update(bookings)
-      .set({
-        approvalStatus: "cancelled",
-        cancelledAt,
-        cancelledBy: adminId,
-        cancellationReason,
-        helperId: null,
-      })
-      .where(eq(bookings.bookingId, nextBookingId));
-    await resolveMissedJobAlert(tx, nextBookingId, "cancelled", cancelledAt, adminId);
+    await cancelBooking(tx, { bookingId: nextBookingId, by: adminId, reason: cancellationReason, at: cancelledAt });
 
     await tx
       .update(adminAlerts)
@@ -771,7 +783,12 @@ adminRoutes.post("/alerts/:id/cancel-appointment", async (c) => {
 
   if ("error" in result) return c.json(adminError(result.error, result.message), result.status);
   const ok = result as { nextBookingId: string };
-  return c.json({ alert: { alertId, resolution: "cancelled", nextBookingId: ok.nextBookingId, cancellationReason } });
+  // Lemmido's helper couldn't make it: the customer gets their money back in full
+  const refund = await refundBooking(ok.nextBookingId, `Cancelled by Lemmido: ${cancellationReason}`);
+  return c.json({
+    alert: { alertId, resolution: "cancelled", nextBookingId: ok.nextBookingId, cancellationReason },
+    refund: publicRefund(refund),
+  });
 });
 
 // POST /admin/alerts/:id/dismiss

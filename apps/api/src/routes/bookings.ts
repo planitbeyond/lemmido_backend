@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { Hono } from "hono";
 import { and, desc, eq, sql } from "drizzle-orm";
-import { bookings, db, serviceRates, services, users } from "@lemmido/db";
+import { bookings, bookingsAreOpen, db, serviceRates, services, users } from "@lemmido/db";
 import {
   AIRPORTS,
   isAirportCode,
@@ -27,6 +27,7 @@ import {
 import { NOT_A_CUSTOMER, signedInUserId, trackingToken, userIsCustomer } from "../auth.ts";
 import { jobProgress, stageLabel } from "../job-stages.ts";
 import { refundState } from "../refund-state.ts";
+import { cancelBooking, REFUND_CUTOFF_HOURS, refundableOnCancel, refundBooking } from "../cancellation.ts";
 import { sendBookingEmail } from "../email.ts";
 import { exchangeRates } from "../exchange-rates.ts";
 import { fetchTripLegs, type LatLng } from "../google-routes.ts";
@@ -441,6 +442,61 @@ bookingRoutes.get("/mine/:bookingId", async (c) => {
     },
     helper: helperId ? { name: helperName, phoneNumber: helperPhone } : null,
     tracking: trackable ? { token: await trackingToken(userId, helperId, booking.bookingId) } : null,
+  });
+});
+
+// POST /bookings/mine/:bookingId/cancel  { reason? }
+// → { booking: { bookingId, approvalStatus: "cancelled" },
+//     refund: { status: "refunded" | "due" | "none" | "not_refundable", amount?, currency? } }
+// The customer cancels one of their open bookings before the job starts; its helper is
+// released. Paid and cancelled REFUND_CUTOFF_HOURS (48) or more before the service
+// time: refunded in full through Razorpay ("due" if Razorpay fails; an admin retries).
+// Closer than that: not refundable.
+bookingRoutes.post("/mine/:bookingId/cancel", async (c) => {
+  const userId = await signedInUserId(c);
+  if (!userId) return c.json({ error: "Please sign in to cancel a booking" }, 401);
+  if (!(await userIsCustomer(userId))) return c.json(NOT_A_CUSTOMER, 403);
+  const body = (await c.req.json().catch(() => ({}))) as { reason?: unknown };
+  if (body.reason !== undefined && typeof body.reason !== "string") return c.json({ error: "reason must be text" }, 400);
+  const reason = typeof body.reason === "string" && body.reason.trim() ? body.reason.trim().slice(0, 500) : null;
+  const bookingId = c.req.param("bookingId");
+
+  const result = await db.transaction(async (tx) => {
+    const [booking] = await tx
+      .select({
+        approvalStatus: bookings.approvalStatus,
+        jobStatus: bookings.jobStatus,
+        dateTime: bookings.dateTime,
+        paymentStatus: bookings.paymentStatus,
+      })
+      .from(bookings)
+      // Someone else's booking id answers like a missing one
+      .where(and(eq(bookings.bookingId, bookingId), eq(bookings.userId, userId)))
+      .for("update")
+      .limit(1);
+    if (!booking) return { error: "Booking not found", status: 404 as const };
+    // Open bookings, and unpaid auto-approved ones the customer no longer wants
+    if (!([...bookingsAreOpen, "awaiting_payment"] as readonly string[]).includes(booking.approvalStatus)) {
+      return { error: "This booking can't be cancelled any more", status: 409 as const };
+    }
+    if (booking.jobStatus !== "scheduled") {
+      return { error: "The service has already started, so it can't be cancelled. Please call us.", status: 409 as const };
+    }
+    const now = new Date();
+    await cancelBooking(tx, { bookingId, by: userId, reason, at: now });
+    return { paid: booking.paymentStatus === "paid", refundable: refundableOnCancel(booking.dateTime, now) };
+  });
+  if ("error" in result) return c.json({ error: result.error }, result.status);
+
+  const refund = !result.paid
+    ? { status: "none" as const }
+    : result.refundable
+      ? await refundBooking(bookingId, "Cancelled by the customer")
+      : { status: "not_refundable" as const };
+  return c.json({
+    booking: { bookingId, approvalStatus: "cancelled" },
+    refund: "error" in refund ? { status: refund.status, amount: refund.amount, currency: refund.currency } : refund,
+    refundCutoffHours: REFUND_CUTOFF_HOURS,
   });
 });
 

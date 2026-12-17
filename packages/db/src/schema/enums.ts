@@ -28,6 +28,7 @@ export const paymentOutcome = pgEnum("payment_outcome", [
   "paid", // paid for the booking
   "returned", // the money wasn't taken, and goes back to the customer by itself
   "refund_due", // the money was taken but the booking can't go ahead: an admin refunds it
+  "refunded", // the money was sent back to the customer through Razorpay
 ]);
 
 export const helperSource = pgEnum("helper_source", ["auto", "admin"]);
