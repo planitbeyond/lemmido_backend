@@ -14,6 +14,15 @@ function baseLocation(): LatLng {
   return { lat, lng };
 }
 
+// The base, or null when it isn't set: for the helper's "navigate back to base" link
+export function baseLocationOrNull(): LatLng | null {
+  try {
+    return baseLocation();
+  } catch {
+    return null;
+  }
+}
+
 const waypoint = ({ lat, lng }: LatLng) => ({ location: { latLng: { latitude: lat, longitude: lng } } });
 
 // The driving legs of a job from Google's Routes API in one request: Base → From →
