@@ -13,6 +13,7 @@ import {
 } from "../razorpay.ts";
 import { prepareOverrunPayment, settleOverrunPayment } from "../overrun-payment.ts";
 import { orderTargetOf, preparePayment, settlePayment } from "../settle-payment.ts";
+import { handleRefundEvent, isRefundEvent } from "../refund-webhook.ts";
 import type { OrderKind, RazorpayPayment } from "../razorpay.ts";
 
 export const paymentRoutes = new Hono();
@@ -96,14 +97,29 @@ paymentRoutes.post("/confirm", async (c) => {
   }
 });
 
-// POST /payments/webhook   (called by Razorpay: payment.authorized and payment.captured)
-// Settles payments whose browser closed before /confirm. An error status makes Razorpay retry.
+// POST /payments/webhook
+// (called by Razorpay: payment.authorized, payment.captured, refund.processed, refund.failed)
+// Settles payments whose browser closed before /confirm, and keeps refunds in step with
+// Razorpay (refund-webhook.ts). An error status makes Razorpay retry.
 paymentRoutes.post("/webhook", async (c) => {
   const rawBody = await c.req.text();
   if (!webhookSignatureValid(rawBody, c.req.header("x-razorpay-signature") ?? "")) {
     return c.json({ error: "Invalid signature" }, 400);
   }
-  const event = JSON.parse(rawBody) as { event: string; payload?: { payment?: { entity?: { id: string } } } };
+  const event = JSON.parse(rawBody) as {
+    event: string;
+    payload?: {
+      payment?: { entity?: { id: string } };
+      refund?: { entity?: { id: string; payment_id: string; error_description?: string | null } };
+    };
+  };
+
+  if (isRefundEvent(event.event)) {
+    const refund = event.payload?.refund?.entity;
+    if (refund?.payment_id) await handleRefundEvent(event.event, refund);
+    return c.json({ ok: true });
+  }
+
   const paymentId = event.payload?.payment?.entity?.id;
   if (!paymentId || !["payment.authorized", "payment.captured"].includes(event.event)) return c.json({ ok: true });
 

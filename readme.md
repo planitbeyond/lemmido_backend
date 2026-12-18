@@ -85,14 +85,17 @@ Customers pay through Razorpay. Set `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` and
 `RAZORPAY_WEBHOOK_SECRET` in `.env` (test keys start with `rzp_test_`).
 
 In the Razorpay dashboard, add a webhook to `<API address>/payments/webhook` with the same secret and
-the events `payment.authorized` and `payment.captured`. It confirms bookings whose customer closed the
-page right after paying; locally the app works without it.
+the events `payment.authorized`, `payment.captured`, `refund.processed` and `refund.failed`. It confirms
+bookings whose customer closed the page right after paying, puts a refund Razorpay couldn't complete
+back to `refund_due` (retried automatically), and marks a `refund_due` payment refunded once Razorpay
+has sent the money (e.g. a refund made by hand in the dashboard). Locally the app works without it.
 
 A pre-approved booking only exists once it's paid. Until then its details are kept as
 `awaiting_payment`: not shown to the customer and not taking up the day.
 
 Every payment is saved in the `payments` table with its amount, currency, method and outcome. Rows
-with `refund_due` need refunding by hand in the Razorpay dashboard.
+with `refund_due` are owed a refund: the maintenance job retries them through Razorpay every 10 minutes,
+and an admin can retry from the booking page.
 
 The money is only taken once a helper is assigned. If none is free, Razorpay refunds the customer.
 

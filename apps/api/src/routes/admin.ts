@@ -652,7 +652,11 @@ adminRoutes.post("/bookings/:id/refund", async (c) => {
 
   const refund = await refundBooking(bookingId, reason);
   if (refund.status === "none") return c.json(adminError("NOTHING_TO_REFUND", "No payment was taken for this booking"), 409);
-  return c.json({ refund: { ...publicRefund(refund), ...(refund.status === "due" ? { error: refund.error } : {}) } }, refund.status === "due" ? 502 : 200);
+  if (refund.status === "due") {
+    // error: the usual admin error body, so clients show REFUND_FAILED
+    return c.json({ ...adminError("REFUND_FAILED", refund.error), refund: { ...publicRefund(refund), error: refund.error } }, 502);
+  }
+  return c.json({ refund: publicRefund(refund) });
 });
 
 // A refund result without the internal error text

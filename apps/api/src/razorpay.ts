@@ -27,6 +27,8 @@ export type RazorpayPayment = {
   method?: string;
   // authorized = the customer has paid but we haven't taken the money yet
   status: "created" | "authorized" | "captured" | "refunded" | "failed";
+  // How much has gone back to the customer so far (a failed refund is taken off again)
+  amount_refunded?: number;
 };
 
 export function razorpayKeyId() {
