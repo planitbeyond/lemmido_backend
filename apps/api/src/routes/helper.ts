@@ -6,6 +6,7 @@ import { ageFrom } from "./admin-helpers.ts";
 import { stageLabel, stagesFor, type Stage } from "../job-stages.ts";
 import { resolveMissedJobAlert } from "../missed-job-alerts.ts";
 import { baseLocationOrNull } from "../google-routes.ts";
+import { sendOverrunEmail } from "../email.ts";
 
 type Variables = { helperId: string };
 
@@ -157,7 +158,8 @@ type StepResult = { ok: true } | { ok: false; code: string; message: string };
 // finish a job whose later steps didn't happen. The first step starts the job, and
 // "completed" finishes it (see finishJob). Each step is recorded in job_events.
 async function markStep(helperId: string, bookingId: string, target: Stage | "first"): Promise<StepResult> {
-  return db.transaction(async (tx) => {
+  let billed = false;
+  const result = await db.transaction(async (tx): Promise<StepResult> => {
     const [booking] = await tx
       .select({
         approvalStatus: bookings.approvalStatus,
@@ -193,7 +195,7 @@ async function markStep(helperId: string, bookingId: string, target: Stage | "fi
     const stage = stages[next]!.key;
     await tx.insert(jobEvents).values({ bookingId, stage, at, helperId });
     if (stage === "completed") {
-      await finishJob(tx, bookingId, booking, at);
+      billed = await finishJob(tx, bookingId, booking, at);
     } else {
       await tx
         .update(bookings)
@@ -208,13 +210,17 @@ async function markStep(helperId: string, bookingId: string, target: Stage | "fi
     }
     return { ok: true };
   });
+  // Once the extra bill is saved, and without making the helper wait: the customer
+  // gets it with a link to pay (datamodel.md, "Extra bill for overruns")
+  if (billed) void sendOverrunEmail(bookingId, "due");
+  return result;
 }
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 // in_progress | running_over ──finish──▶ completed. Sets completed_at and works out
 // the extra bill: completed_at − planned_ends_at, rounded up to the next half hour,
-// × overrun_rate.
+// × overrun_rate. Returns whether there's an extra bill to pay.
 async function finishJob(tx: Tx, bookingId: string, booking: { plannedEndsAt: Date; overrunRate: number }, completedAt: Date) {
   const overMs = completedAt.getTime() - booking.plannedEndsAt.getTime();
   const overrunHrs = overMs > 0 ? Math.ceil(overMs / HALF_HOUR_MS) / 2 : 0;
@@ -231,6 +237,7 @@ async function finishJob(tx: Tx, bookingId: string, booking: { plannedEndsAt: Da
         : {}),
     })
     .where(eq(bookings.bookingId, bookingId));
+  return billed;
 }
 
 async function stepResponse(c: Context<{ Variables: Variables }>, result: StepResult) {

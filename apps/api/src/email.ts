@@ -137,3 +137,96 @@ export async function sendBookingEmail(bookingId: string, kind: keyof typeof BOO
     console.error(`Couldn't send the "${subject}" email for ${bookingId}:`, error);
   }
 }
+
+const OVERRUN_EMAILS = {
+  // Sent when the helper finishes a job after its planned end
+  due: {
+    subject: "Extra time on your booking",
+    title: "Your job ran over time",
+    preheader: "Your job took longer than planned. Here's the bill for the extra time.",
+    intro:
+      "Your job took longer than planned, so there's a bill for the extra time, at the hourly rate shown when you booked. Extra time is counted in half hours, rounded up. You can pay it online now.",
+    footer: "You're getting this because you booked with Lemmido.",
+  },
+  // Sent once the extra bill is paid
+  paid: {
+    subject: "Extra time paid",
+    title: "Thank you for your payment",
+    preheader: "We've received your payment for the extra time.",
+    intro: "We've received your payment for the extra time on your booking. Nothing more is due.",
+    footer: "You're getting this because you booked with Lemmido.",
+  },
+};
+
+// Emails the customer about the extra bill for a job that ran over. Never throws.
+export async function sendOverrunEmail(bookingId: string, kind: keyof typeof OVERRUN_EMAILS) {
+  const { subject, title, preheader, intro, footer } = OVERRUN_EMAILS[kind];
+  if (!process.env.SES_FROM || !process.env.AWS_REGION) {
+    console.warn(`No "${subject}" email for ${bookingId}: SES_FROM and AWS_REGION aren't set`);
+    return;
+  }
+  try {
+    const [row] = await db
+      .select({ booking: bookings, serviceType: services.serviceType, name: users.name, email: users.email })
+      .from(bookings)
+      .innerJoin(users, eq(users.id, bookings.userId))
+      .innerJoin(services, eq(services.serviceId, bookings.serviceId))
+      .where(eq(bookings.bookingId, bookingId));
+    if (!row) throw new Error("Booking not found");
+    const { booking } = row;
+    if (booking.overrunAmount === null || booking.overrunHrs === null) throw new Error("No extra bill on this booking");
+
+    const money = (amount: number) =>
+      new Intl.NumberFormat("en-IN", {
+        style: "currency",
+        currency: booking.currency,
+        trailingZeroDisplay: "stripIfInteger",
+      }).format(amount / 100);
+    const time = (at: Date) =>
+      at.toLocaleString("en-IN", {
+        timeZone: BUSINESS_TIMEZONE,
+        day: "numeric",
+        month: "short",
+        hour: "numeric",
+        minute: "2-digit",
+      });
+
+    const details: [label: string, value: DetailValue][] = [
+      ["Booking", booking.bookingId],
+      ["Service", SERVICE_NAMES[row.serviceType] ?? row.serviceType],
+      ["Planned end", `${time(booking.plannedEndsAt)} (India time)`],
+      ...(booking.completedAt ? [["Finished", `${time(booking.completedAt)} (India time)`] as (typeof details)[number]] : []),
+      ["Extra time", `${Number(booking.overrunHrs)} h × ${money(booking.overrunRate)}/h`],
+      [kind === "paid" ? "Paid" : "Amount due", money(booking.overrunAmount)],
+    ];
+    const site = (process.env.WEB_ORIGIN ?? "http://localhost:3000").split(",")[0]!.trim();
+    // The booking page shows the Pay button while the bill is due
+    const link = `${site}/dashboard/bookings/${encodeURIComponent(booking.bookingId)}`;
+    const action = kind === "due" ? `Pay ${money(booking.overrunAmount)}` : "See your booking";
+
+    const text = [
+      `Hi ${row.name},`,
+      intro,
+      details.map(([label, value]) => `${label}: ${typeof value === "string" ? value : `${value.text} ${value.url}`}`).join("\n"),
+      `${action}: ${link}`,
+      "Lemmido",
+    ].join("\n\n");
+    const firstName = row.name.trim().split(/\s+/)[0];
+    const html = layout({
+      site,
+      preheader,
+      title,
+      content: [
+        paragraph(firstName ? `Hi ${escapeHtml(firstName)},` : "Hello,"),
+        paragraph(escapeHtml(intro)),
+        detailsTable(details),
+        button(link, action),
+        paragraph("Thank you for choosing Lemmido."),
+      ].join("\n"),
+      footer,
+    });
+    await sendEmail(row.email, `${subject}: ${booking.bookingId}`, text, html);
+  } catch (error) {
+    console.error(`Couldn't send the "${subject}" email for ${bookingId}:`, error);
+  }
+}

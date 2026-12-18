@@ -12,13 +12,11 @@ import {
   isCountry,
   isRoundTrip,
   isSlotTime,
-  MAX_TASK_MS,
   MAX_TRIP_DAYS,
   MIN_NOTICE_HOURS,
   quoteBooking,
   quoteForCountry,
   jobWindow,
-  roundUpToSlot,
   tripFromLegs,
   zonedTimeToUtc,
   type AirportCode,
@@ -55,15 +53,26 @@ function parseDay(value: string | undefined) {
 
 // Task time in ms from a taskMinutes value (all the driving + the time at the
 // destination, as the trip gives it), or an error message. jobWindow puts the job
-// on the 30 min grid (R1), so it isn't rounded here.
+// on the 30 min grid (R1), so it isn't rounded here. Jobs over 9h are allowed: they
+// go to an admin, but a helper still has to be free for them (checkAssignment).
 function parseTaskMinutes(value: unknown): number | string {
   const minutes = typeof value === "string" ? Number(value) : value;
   if (typeof minutes !== "number" || !Number.isFinite(minutes) || minutes <= 0) {
     return "taskMinutes must be a number of minutes above 0";
   }
   const taskMs = Math.round(minutes * 60 * 1000);
-  if (roundUpToSlot(taskMs) > MAX_TASK_MS) return `A task can last at most ${MAX_TASK_MS / 3_600_000} hours`;
+  if (taskMs > DAY_MS) return "A day's task can last at most 24 hours";
   return taskMs;
+}
+
+// How many days the job runs over (default 1), or an error message
+function parseDays(value: unknown): number | string {
+  if (value === undefined) return 1;
+  const days = typeof value === "string" ? Number(value) : value;
+  if (typeof days !== "number" || !Number.isInteger(days) || days < 1 || days > MAX_TRIP_DAYS) {
+    return `days must be a whole number from 1 to ${MAX_TRIP_DAYS}`;
+  }
+  return days;
 }
 
 // How long before the pickup the helper leaves base (the trip's leaveBaseMinutes), in
@@ -113,10 +122,11 @@ bookingRoutes.get("/full-dates", async (c) => {
   return c.json({ fullDates: await fullDays(from!, to!) });
 });
 
-// GET /bookings/unavailable-dates?from=YYYY-MM-DD&to=YYYY-MM-DD&taskMinutes=150&leadMinutes=40
+// GET /bookings/unavailable-dates?from=YYYY-MM-DD&to=YYYY-MM-DD&taskMinutes=150&leadMinutes=40&days=1
 // → { unavailableDates: ["2026-11-20", ...] }: the days in that range (both ends included)
 // with no start time when any helper could take a task this long under the scheduling
 // rules (slot_check.md R2–R5), counting the notice period. Days are India time.
+// The same for auto-approved and admin-approved jobs (over 9h, or `days` over 1).
 bookingRoutes.get("/unavailable-dates", async (c) => {
   const from = c.req.query("from");
   const to = c.req.query("to");
@@ -127,16 +137,20 @@ bookingRoutes.get("/unavailable-dates", async (c) => {
   const leadMs = parseLeadMinutes(c.req.query("leadMinutes"));
   if (typeof leadMs === "string") return c.json({ error: leadMs }, 400);
 
-  const freeTimes = await freeStartTimes(from!, to!, { taskMs, leadMs }, { firstOnly: true });
+  const days = parseDays(c.req.query("days"));
+  if (typeof days === "string") return c.json({ error: days }, 400);
+
+  const freeTimes = await freeStartTimes(from!, to!, { taskMs, leadMs, days }, { firstOnly: true });
   const unavailableDates = [...freeTimes].filter(([, times]) => times.length === 0).map(([day]) => day);
   return c.json({ unavailableDates });
 });
 
-// GET /bookings/available-times?date=YYYY-MM-DD&taskMinutes=150&leadMinutes=40
+// GET /bookings/available-times?date=YYYY-MM-DD&taskMinutes=150&leadMinutes=40&days=1
 // → { times: ["08:00", "09:00", ...] }: India-time pickup times on that day when at
 // least one helper is free for the whole job, base to base: leadMinutes (the trip's
-// leaveBaseMinutes) before the pickup, for taskMinutes. That's the window saving the
-// booking checks, so a listed time is one that can be booked.
+// leaveBaseMinutes) before the pickup, for taskMinutes, over `days` days. That's the
+// window saving the booking checks, so a listed time is one that can be booked,
+// whether it's auto-approved or goes to an admin.
 bookingRoutes.get("/available-times", async (c) => {
   const date = c.req.query("date");
   if (parseDay(date) === null) return c.json({ error: "date must be a date written as YYYY-MM-DD" }, 400);
@@ -145,17 +159,20 @@ bookingRoutes.get("/available-times", async (c) => {
   const leadMs = parseLeadMinutes(c.req.query("leadMinutes"));
   if (typeof leadMs === "string") return c.json({ error: leadMs }, 400);
 
-  const freeTimes = await freeStartTimes(date!, date!, { taskMs, leadMs });
+  const days = parseDays(c.req.query("days"));
+  if (typeof days === "string") return c.json({ error: days }, 400);
+
+  const freeTimes = await freeStartTimes(date!, date!, { taskMs, leadMs, days });
   return c.json({ times: freeTimes.get(date!) ?? [] });
 });
 
-// POST /bookings/check-availability  { date: "YYYY-MM-DD", time: "HH:MM", taskMinutes: 150, leadMinutes?: 40 }
+// POST /bookings/check-availability  { date: "YYYY-MM-DD", time: "HH:MM", taskMinutes: 150, leadMinutes?: 40, days?: 1 }
 // → { available: true } when at least one helper can take it now. Run on submit,
 // since the last free helper may have been taken after the time was shown.
 // It doesn't hold the helper: assignment checks again in its own transaction (R8).
 bookingRoutes.post("/check-availability", async (c) => {
   const body = await c.req.json().catch(() => null);
-  const { date, time, taskMinutes, leadMinutes } = (body ?? {}) as Record<string, unknown>;
+  const { date, time, taskMinutes, leadMinutes, days: daysValue } = (body ?? {}) as Record<string, unknown>;
   if (typeof date !== "string" || parseDay(date) === null) {
     return c.json({ error: "date must be a date written as YYYY-MM-DD" }, 400);
   }
@@ -167,13 +184,15 @@ bookingRoutes.post("/check-availability", async (c) => {
   if (typeof taskMs === "string") return c.json({ error: taskMs }, 400);
   const leadMs = parseLeadMinutes(leadMinutes);
   if (typeof leadMs === "string") return c.json({ error: leadMs }, 400);
+  const days = parseDays(daysValue);
+  if (typeof days === "string") return c.json({ error: days }, 400);
 
   const start = zonedTimeToUtc(date, time, BUSINESS_TIMEZONE);
   if (start.getTime() - Date.now() < MIN_NOTICE_HOURS * 60 * 60 * 1000) {
     return c.json({ error: `Bookings have to start at least ${MIN_NOTICE_HOURS} hours from now` }, 400);
   }
 
-  const helpers = await findAvailableHelpers(jobWindow(start, leadMs, taskMs));
+  const helpers = await findAvailableHelpers(jobWindow(start, leadMs, taskMs, days));
   return c.json({ available: helpers.length > 0 });
 });
 
@@ -568,13 +587,12 @@ async function prepareBooking(fields: Record<string, unknown>, airportTransfer =
       409,
     );
   }
-  // Path A: a helper must be free for the whole job, base to base, before the customer
-  // pays. This doesn't hold one: payment checks again and assigns them (R8). Path B's
-  // helper is picked by the admin when approving.
-  if (quote.approvalMode === "auto") {
-    const helpers = await findAvailableHelpers({ start: times.jobStartsAt, end: times.endsAt });
-    if (helpers.length === 0) return fail("No helper is free for that time any more. Please pick another one.", 409);
-  }
+  // Both paths: a helper must be free for the whole job, base to base, before it's
+  // saved, so neither the customer (path A) nor an admin (path B) is left with a job
+  // nobody can take. This doesn't hold one: path A's payment and path B's approval
+  // check again and assign them (R8).
+  const helpers = await findAvailableHelpers({ start: times.jobStartsAt, end: times.endsAt });
+  if (helpers.length === 0) return fail("No helper is free for that time any more. Please pick another one.", 409);
 
   const auto = quote.approvalMode === "auto";
   const values = {

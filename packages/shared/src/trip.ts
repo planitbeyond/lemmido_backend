@@ -89,12 +89,13 @@ export type BookingTimes = {
 // from leaving base (`leadMs` before the pickup at `pickup`) until back at base,
 // `taskMs` (all the driving plus the time at the destination) after leaving.
 // Saving a booking and listing free times both use it, so a time that's offered
-// is checked for exactly the window the booking would take.
-export function jobWindow(pickup: Date, leadMs: number, taskMs: number) {
+// is checked for exactly the window the booking would take. A job over `days` days
+// ends on its last day, at the time a one-day job would end (see bookingTimes).
+export function jobWindow(pickup: Date, leadMs: number, taskMs: number, days = 1) {
   const leave = pickup.getTime() - leadMs;
   return {
     start: new Date(Math.floor(leave / SLOT_MS) * SLOT_MS),
-    end: new Date(Math.ceil((leave + taskMs) / SLOT_MS) * SLOT_MS),
+    end: new Date(Math.ceil((leave + taskMs) / SLOT_MS) * SLOT_MS + (days - 1) * DAY_MS),
   };
 }
 
@@ -109,9 +110,9 @@ export function jobWindow(pickup: Date, leadMs: number, taskMs: number) {
 export function bookingTimes(start: Date, trip: Trip, onSiteMinutes: number, days = 1): BookingTimes {
   const legsMs = trip.legs.map((leg) => leg.durationSeconds * 1000);
   const taskMs = legsMs.reduce((sum, ms) => sum + ms, 0) + onSiteMinutes * MINUTE_MS;
-  const window = jobWindow(start, legsMs[0]!, taskMs);
+  const window = jobWindow(start, legsMs[0]!, taskMs, days);
   const jobStartsAt = window.start.getTime();
-  const endsAt = window.end.getTime() + (days - 1) * DAY_MS;
+  const endsAt = window.end.getTime();
   const effortMs = endsAt - jobStartsAt;
   return {
     jobStartsAt: new Date(jobStartsAt),

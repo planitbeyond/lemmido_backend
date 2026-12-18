@@ -8,7 +8,15 @@ const TIMEOUT_MS = 10_000;
 // A payment we don't capture (no helper free any more) is refunded by Razorpay after this long
 const REFUND_UNCAPTURED_AFTER_MINUTES = 120;
 
-export type RazorpayOrder = { id: string; amount: number; currency: string; notes: { booking_id?: string } | [] };
+// What an order pays for: the booking itself, or its extra bill for an overrun
+export type OrderKind = "booking" | "overrun";
+
+export type RazorpayOrder = {
+  id: string;
+  amount: number;
+  currency: string;
+  notes: { booking_id?: string; kind?: OrderKind } | [];
+};
 
 export type RazorpayPayment = {
   id: string;
@@ -64,18 +72,23 @@ async function request<T>(method: "GET" | "POST", path: string, body?: unknown):
   return data as T;
 }
 
-export function createOrder(order: { bookingId: string; amount: number; currency: string }) {
+export function createOrder(order: { bookingId: string; amount: number; currency: string; kind?: OrderKind }) {
+  const kind = order.kind ?? "booking";
   return request<RazorpayOrder>("POST", "/orders", {
     amount: order.amount,
     currency: order.currency,
-    // Receipts must be unique, and a customer may open the checkout more than once
-    receipt: `${order.bookingId}_${Date.now().toString(36)}`,
-    notes: { booking_id: order.bookingId },
-    // We take the money ourselves, once a helper is assigned
-    payment: {
-      capture: "manual",
-      capture_options: { manual_expiry_period: REFUND_UNCAPTURED_AFTER_MINUTES, refund_speed: "normal" },
-    },
+    // Receipts must be unique (max 40 chars), and a customer may open the checkout more than once
+    receipt: `${order.bookingId}_${kind === "overrun" ? "x" : ""}${Date.now().toString(36)}`,
+    notes: { booking_id: order.bookingId, kind },
+    // A booking's money is taken by us once a helper is assigned. An extra bill is
+    // for work already done, so it's taken straight away.
+    payment:
+      kind === "booking"
+        ? {
+            capture: "manual",
+            capture_options: { manual_expiry_period: REFUND_UNCAPTURED_AFTER_MINUTES, refund_speed: "normal" },
+          }
+        : { capture: "automatic" },
   });
 }
 

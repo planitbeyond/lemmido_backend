@@ -11,7 +11,9 @@ import {
   razorpayKeyId,
   webhookSignatureValid,
 } from "../razorpay.ts";
-import { bookingIdOf, preparePayment, settlePayment } from "../settle-payment.ts";
+import { prepareOverrunPayment, settleOverrunPayment } from "../overrun-payment.ts";
+import { orderTargetOf, preparePayment, settlePayment } from "../settle-payment.ts";
+import type { OrderKind, RazorpayPayment } from "../razorpay.ts";
 
 export const paymentRoutes = new Hono();
 
@@ -23,24 +25,31 @@ async function ownsBooking(userId: string, bookingId: string) {
   return row !== undefined;
 }
 
-// POST /payments/orders  { bookingId }   (signed in)
+// Settles a payment for what its order pays: the booking, or its extra bill
+function settle(bookingId: string, kind: OrderKind, payment: RazorpayPayment) {
+  return kind === "overrun" ? settleOverrunPayment(bookingId, payment) : settlePayment(bookingId, payment);
+}
+
+// POST /payments/orders  { bookingId, kind? }   (signed in)
+// kind: "booking" (default) pays for the booking; "overrun" pays its extra bill.
 // → { keyId, orderId, amount, currency }: what the browser opens Razorpay's checkout with.
-// 409 when the booking can't be paid (any more).
+// 409 when it can't be paid (any more).
 paymentRoutes.post("/orders", async (c) => {
   const userId = await signedInUserId(c);
   if (!userId) return c.json({ error: "Please sign in to pay" }, 401);
   if (!(await userIsCustomer(userId))) return c.json(NOT_A_CUSTOMER, 403);
   if (!razorpayConfigured()) return c.json({ error: "Online payment isn't available yet. Please contact us." }, 503);
 
-  const { bookingId } = ((await c.req.json().catch(() => null)) ?? {}) as Record<string, unknown>;
+  const { bookingId, kind = "booking" } = ((await c.req.json().catch(() => null)) ?? {}) as Record<string, unknown>;
+  if (kind !== "booking" && kind !== "overrun") return c.json({ error: 'kind must be "booking" or "overrun"' }, 400);
   if (typeof bookingId !== "string" || !(await ownsBooking(userId, bookingId))) {
     return c.json({ error: "Booking not found" }, 404);
   }
-  const result = await preparePayment(bookingId);
+  const result = kind === "overrun" ? await prepareOverrunPayment(bookingId) : await preparePayment(bookingId);
   if ("error" in result) return c.json({ error: result.error }, 409);
 
   try {
-    const order = await createOrder({ bookingId, ...result });
+    const order = await createOrder({ bookingId, kind, amount: result.amount, currency: result.currency });
     return c.json({ keyId: razorpayKeyId(), orderId: order.id, amount: order.amount, currency: order.currency });
   } catch (error) {
     console.error("Couldn't create the payment order:", error);
@@ -52,7 +61,8 @@ paymentRoutes.post("/orders", async (c) => {
 });
 
 // POST /payments/confirm  { bookingId, orderId, paymentId, signature }   (signed in)
-// → { confirmed: true } once the booking is confirmed. Called by the browser after paying.
+// → { confirmed: true } once the booking is confirmed (or its extra bill paid, for an
+// overrun order). Called by the browser after paying.
 // 409: it can't be confirmed and the money is returned. 202: not known yet, the webhook will settle it.
 paymentRoutes.post("/confirm", async (c) => {
   const userId = await signedInUserId(c);
@@ -75,10 +85,9 @@ paymentRoutes.post("/confirm", async (c) => {
   try {
     const payment = await fetchPayment(paymentId);
     // The payment has to be for this booking, not another (cheaper) one
-    if (payment.order_id !== orderId || (await bookingIdOf(payment)) !== bookingId) {
-      return c.json({ error: "Invalid payment" }, 400);
-    }
-    const { error } = await settlePayment(bookingId, payment);
+    const target = payment.order_id === orderId ? await orderTargetOf(payment) : null;
+    if (target?.bookingId !== bookingId) return c.json({ error: "Invalid payment" }, 400);
+    const { error } = await settle(bookingId, target.kind, payment);
     if (error) return c.json({ error }, 409);
     return c.json({ confirmed: true });
   } catch (error) {
@@ -100,10 +109,10 @@ paymentRoutes.post("/webhook", async (c) => {
 
   // Events can arrive late or out of order, so ask for the payment as it is now
   const payment = await fetchPayment(paymentId);
-  const bookingId = await bookingIdOf(payment);
-  if (bookingId) {
-    const { error } = await settlePayment(bookingId, payment);
-    if (error) console.warn(`Payment ${paymentId} for ${bookingId} not used: ${error}`);
+  const target = await orderTargetOf(payment);
+  if (target) {
+    const { error } = await settle(target.bookingId, target.kind, payment);
+    if (error) console.warn(`${target.kind} payment ${paymentId} for ${target.bookingId} not used: ${error}`);
   }
   return c.json({ ok: true });
 });

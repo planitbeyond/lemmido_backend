@@ -3,9 +3,9 @@ import { bookings, bookingsAreOpen, db, payments, users } from "@lemmido/db";
 import { BUSINESS_TIMEZONE } from "@lemmido/shared";
 import { sendBookingEmail } from "./email.ts";
 import { findAvailableHelpers, fullDays } from "./helper-availability.ts";
-import { capturePayment, fetchOrder, type RazorpayPayment } from "./razorpay.ts";
+import { capturePayment, fetchOrder, type OrderKind, type RazorpayPayment } from "./razorpay.ts";
 
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Booking = typeof bookings.$inferSelect;
 
 const PAYABLE: Booking["approvalStatus"][] = ["awaiting_payment", "accepted"];
@@ -97,15 +97,18 @@ export function preparePayment(bookingId: string) {
   });
 }
 
-// The booking a payment is for, from the order we created, or null when it isn't ours
-export async function bookingIdOf(payment: RazorpayPayment) {
+// The booking a payment is for and what it pays (the booking, or its extra bill), from
+// the order we created, or null when it isn't ours. Orders from before extra bills
+// could be paid have no kind: they're for the booking.
+export async function orderTargetOf(payment: RazorpayPayment): Promise<{ bookingId: string; kind: OrderKind } | null> {
   if (!payment.order_id) return null;
   const { notes } = await fetchOrder(payment.order_id);
-  return Array.isArray(notes) ? null : (notes.booking_id ?? null);
+  if (Array.isArray(notes) || !notes.booking_id) return null;
+  return { bookingId: notes.booking_id, kind: notes.kind === "overrun" ? "overrun" : "booking" };
 }
 
 // Saves the payment, or what has become of it since
-async function recordPayment(
+export async function recordPayment(
   tx: Tx,
   bookingId: string,
   payment: RazorpayPayment,

@@ -119,25 +119,29 @@ export async function findAvailableHelpers(candidate: Task, executor: Executor =
 
 // Business-local pickup times (HH:MM) on each day from `fromDay` to `toDay` (YYYY-MM-DD,
 // both included) when at least one helper could take the job: free from leaving base
-// (`leadMs` before the pickup) for `taskMs`, the same window saving the booking checks
-// (jobWindow). Times inside the notice period are left out. With `firstOnly`, stops at each day's first free time,
+// (`leadMs` before the pickup) for `taskMs`, over `days` days, the same window saving
+// the booking checks (jobWindow). The same check for auto-approved and admin-approved
+// jobs: a job over the limits (over 9h, or several days) is held to checkAssignment's
+// rules for one. Times inside the notice period are left out. With `firstOnly`, stops at each day's first free time,
 // which is all the calendar needs to know a day can be picked.
 // Showing a time doesn't hold a helper: submit and assignment check again.
 export async function freeStartTimes(
   fromDay: string,
   toDay: string,
-  { taskMs, leadMs = 0 }: { taskMs: number; leadMs?: number },
+  { taskMs, leadMs = 0, days = 1 }: { taskMs: number; leadMs?: number; days?: number },
   { firstOnly = false, executor = db }: { firstOnly?: boolean; executor?: Executor } = {},
 ) {
   const rangeStart = zonedTimeToUtc(fromDay, "00:00", BUSINESS_TIMEZONE).getTime();
   const rangeEnd = zonedTimeToUtc(nextDay(toDay), "00:00", BUSINESS_TIMEZONE).getTime();
+  // How far past its pickup a job can end
+  const spanMs = taskMs + (days - 1) * DAY_MS;
   const helpers = await loadHelpers(executor);
   // One query for the whole range, rather than one per time
   const tasksByHelper = await loadTasks(
     executor,
     helpers.map((helper) => helper.id),
     new Date(rangeStart - leadMs - LOOKAROUND_MS),
-    new Date(rangeEnd + taskMs + LOOKAROUND_MS),
+    new Date(rangeEnd + spanMs + LOOKAROUND_MS),
   );
   const earliestStart = Date.now() + MIN_NOTICE_HOURS * 60 * 60 * 1000;
 
@@ -150,7 +154,7 @@ export async function freeStartTimes(
       tasks.filter(
         (task) =>
           task.end.getTime() > dayStart - leadMs - LOOKAROUND_MS &&
-          task.start.getTime() < dayStart + DAY_MS + taskMs + LOOKAROUND_MS,
+          task.start.getTime() < dayStart + DAY_MS + spanMs + LOOKAROUND_MS,
       ),
     );
 
@@ -158,7 +162,7 @@ export async function freeStartTimes(
     for (const time of SLOT_TIMES) {
       const start = zonedTimeToUtc(day, time, BUSINESS_TIMEZONE);
       if (start.getTime() < earliestStart) continue;
-      const candidate = jobWindow(start, leadMs, taskMs);
+      const candidate = jobWindow(start, leadMs, taskMs, days);
       if (nearby.some((tasks) => checkAssignment(candidate, tasks).length === 0)) {
         times.push(time);
         if (firstOnly) break;

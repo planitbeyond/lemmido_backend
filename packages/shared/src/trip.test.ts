@@ -220,3 +220,17 @@ test("jobMinutes is the job window's length, so the 9 h limit matches what helpe
   const window = jobWindow(pickup, trip.leaveBaseMinutes * 60_000, trip.taskMinutes * 60_000);
   assert.equal((window.end.getTime() - window.start.getTime()) / 60_000, trip.jobMinutes);
 });
+
+test("jobWindow over several days is the window a multi-day booking saves, so admin jobs are checked as saved", () => {
+  const legs = [
+    { distanceMeters: 20_000, durationSeconds: 2240 },
+    { distanceMeters: 30_000, durationSeconds: 3670 },
+    { distanceMeters: 25_000, durationSeconds: 2525 },
+  ];
+  const trip = tripFromLegs(legs, 120);
+  const pickup = new Date("2026-12-01T10:00:00+05:30");
+  const saved = bookingTimes(pickup, trip, 120, 3);
+  const window = jobWindow(pickup, Math.round(trip.leaveBaseMinutes * 60_000), Math.round(trip.taskMinutes * 60_000), 3);
+  assert.deepEqual(window, { start: saved.jobStartsAt, end: saved.endsAt });
+  assert.equal(window.end.toISOString(), new Date("2026-12-03T14:00:00+05:30").toISOString());
+});
