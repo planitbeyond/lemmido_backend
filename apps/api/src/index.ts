@@ -36,24 +36,6 @@ app.onError((error, c) => {
 serve({ fetch: app.fetch, port: PORT }, async (info) => {
   const url = `http://localhost:${info.port}`;
   console.log(`api service on ${url}`);
-  console.log(`  GET ${url}/health`);
-  console.log(`  GET ${url}/bookings/full-dates?from=YYYY-MM-DD&to=YYYY-MM-DD`);
-  console.log(`  GET ${url}/bookings/unavailable-dates?from=YYYY-MM-DD&to=YYYY-MM-DD&taskMinutes=120`);
-  console.log(`  GET ${url}/bookings/available-times?date=YYYY-MM-DD&taskMinutes=120`);
-  console.log(`  POST ${url}/bookings/check-availability {date, time, taskMinutes}`);
-  console.log(`  POST ${url}/bookings/trip {serviceId, vehicleSource, from, to, onSiteMinutes}`);
-  console.log(`  GET ${url}/bookings/price?serviceId=&vehicleSource=&fromLat=&fromLng=&toLat=&toLng=&onSiteMinutes=`);
-  console.log(`  POST ${url}/bookings {serviceId, vehicleSource, from, to, onSiteMinutes, date, time, ...} (signed in)`);
-  console.log(`  POST ${url}/bookings/airport-transfer {outbound?, return?, description?, country?} (signed in)`);
-  console.log(`  GET ${url}/bookings/mine (signed in)`);
-  console.log(`  GET ${url}/bookings/mine/:bookingId (signed in)`);
-  console.log(`  POST ${url}/payments/orders {bookingId} (signed in)`);
-  console.log(`  POST ${url}/payments/confirm {bookingId, orderId, paymentId, signature} (signed in)`);
-  console.log(`  POST ${url}/payments/webhook (Razorpay)`);
-  console.log(`  GET|POST ${url}/admin/helpers, GET|PATCH ${url}/admin/helpers/:id (admin)`);
-  console.log(`  GET ${url}/helper/profile (helper)`);
-  console.log(`  GET ${url}/tour-packages`);
-  console.log(`  GET ${url}/staycations`);
   console.log(`  CORS allowed for: ${WEB_ORIGINS.join(", ")}`);
 
   // Requests still start while the database is down; this only says so up front

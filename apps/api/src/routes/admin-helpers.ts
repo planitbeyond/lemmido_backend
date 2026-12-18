@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { Hono } from "hono";
-import { and, asc, count, eq, inArray, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, eq, gt, inArray, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
-import { account, adminAlerts, bookings, bookingsAreOpen, db, HELPER_SKILLS, helperProfiles, users } from "@lemmido/db";
+import { account, adminAlerts, bookings, bookingsAreOpen, db, HELPER_SKILLS, helperProfiles, services, users } from "@lemmido/db";
+import { BUSINESS_TIMEZONE, nextDay, zonedTimeToUtc } from "@lemmido/shared";
 import {
   CognitoSetupError,
   CognitoUserError,
@@ -172,6 +173,43 @@ adminHelperRoutes.get("/:id", async (c) => {
   const helper = await findHelper(c.req.param("id"));
   if (!helper) return c.json(adminError("HELPER_NOT_FOUND", "Helper not found"), 404);
   return c.json({ helper });
+});
+
+const timelineRange = z.object({ from: z.iso.date(), to: z.iso.date() })
+  .refine(({ from, to }) => from <= to, "End date must be on or after the start date");
+
+adminHelperRoutes.get("/:id/jobs", async (c) => {
+  const parsed = timelineRange.safeParse(c.req.query());
+  if (!parsed.success) return c.json(validationError(parsed.error), 400);
+  const id = c.req.param("id");
+  const [helper] = await db.select({ id: users.id }).from(users)
+    .where(and(eq(users.id, id), eq(users.role, "employee")));
+  if (!helper) return c.json(adminError("HELPER_NOT_FOUND", "Helper not found"), 404);
+
+  // Both calendar dates are inclusive. Jobs ending at the first midnight are outside the window.
+  const start = zonedTimeToUtc(parsed.data.from, "00:00", BUSINESS_TIMEZONE);
+  const end = zonedTimeToUtc(nextDay(parsed.data.to), "00:00", BUSINESS_TIMEZONE);
+  const jobs = await db.select({
+    bookingId: bookings.bookingId,
+    serviceType: services.serviceType,
+    customerName: users.name,
+    destination: bookings.destination,
+    jobStartsAt: bookings.jobStartsAt,
+    endsAt: bookings.endsAt,
+    approvalStatus: bookings.approvalStatus,
+    jobStatus: bookings.jobStatus,
+  })
+    .from(bookings)
+    .innerJoin(services, eq(services.serviceId, bookings.serviceId))
+    .leftJoin(users, eq(users.id, bookings.userId))
+    .where(and(
+      eq(bookings.helperId, id),
+      inArray(bookings.approvalStatus, [...bookingsAreOpen]),
+      lt(bookings.jobStartsAt, end),
+      gt(bookings.endsAt, start),
+    ))
+    .orderBy(asc(bookings.jobStartsAt), asc(bookings.bookingId));
+  return c.json({ jobs });
 });
 
 // POST /admin/helpers { name, email, phone_number, ...profile }
